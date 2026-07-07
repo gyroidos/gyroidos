@@ -133,6 +133,11 @@ if (startIdx > 0) {
 stage('Build & Test') {
 	def buildTypes = ['asan', 'ccmode', 'dev', 'production', 'hwhsm']
 	def testModes = [asan: 'dev']
+	// Test runs per buildtype; default is one run named like the buildtype.
+	// Several runs test the same image in parallel, each on its own tester
+	// executor. name: out-<name>/ and CML report job, opts: extra
+	// VM-container-tests.sh flags.
+	def testRuns = [dev: [[name: 'dev'], [name: 'dev-pkcs11', opts: '--test-pkcs11 libsofthsm2.so']]]
 	def hsmEnvs = [
 		schsm: { -> [serial: env.SCHSM_SERIAL, vid: env.SCHSM_VID, pid: env.SCHSM_PID, pin: env.PHYSHSM_PIN] },
 		bnse:  { -> [serial: env.BNSE_SERIAL,  vid: env.BNSE_VID,  pid: env.BNSE_PID,  pin: env.PHYSHSM_PIN] },
@@ -297,37 +302,48 @@ stage('Build & Test') {
 					})
 				}
 			} else if (!params.RELEASE_BUILD) {
+				def runTest = { run ->
+					node(params.LABEL_TESTER ?: 'tester') {
+						timeout(time: 60, unit: 'MINUTES') {
+						try {
+							dir('.manifests') {
+								checkout scm
+							}
+
+							def docker_env = defineDockerImage()
+							def run_args = "--user ${docker_env.builduser} --device=/dev/kvm -p 2222 -p 5901 --env NODE_NAME=${NODE_NAME} --env KVM_GID=${docker_env.kvmgid}"
+
+							docker_env.image.inside(run_args) {
+								stepIntegrationTest(workspace: "${WORKSPACE}",
+									manifest_path: "${WORKSPACE}/.manifests",
+									source_tarball: "sources-${params.GYROID_ARCH}-${params.GYROID_MACHINE}.tar",
+									gyroid_machine: params.GYROID_MACHINE,
+									buildtype: run.name,
+									artifact_buildtype: buildtype,
+									test_mode: testModes[buildtype] ?: buildtype,
+									selector: buildParameter('BUILDSELECTOR'),
+									stage_name: STAGE_NAME,
+									hsm_serial: "",
+									hsm_vid: "",
+									hsm_pid: "",
+									hsm_pin: "",
+									extra_opts: (run.opts ?: ''))
+							}
+						} finally {
+							doCleanup()
+						}
+						} // timeout
+					} // node
+				}
+				// machines without integration test get one run, which only marks the stage skipped
+				def runs = (params.GYROID_MACHINE == 'genericx86-64' ? testRuns[buildtype] : null) ?: [[name: buildtype]]
 				stage("Test ${buildtype}") {
-				node(params.LABEL_TESTER ?: 'tester') {
-					timeout(time: 60, unit: 'MINUTES') {
-					try {
-						dir('.manifests') {
-							checkout scm
-						}
-
-						def docker_env = defineDockerImage()
-						def run_args = "--user ${docker_env.builduser} --device=/dev/kvm -p 2222 -p 5901 --env NODE_NAME=${NODE_NAME} --env KVM_GID=${docker_env.kvmgid}"
-
-						docker_env.image.inside(run_args) {
-							stepIntegrationTest(workspace: "${WORKSPACE}",
-								manifest_path: "${WORKSPACE}/.manifests",
-								source_tarball: "sources-${params.GYROID_ARCH}-${params.GYROID_MACHINE}.tar",
-								gyroid_machine: params.GYROID_MACHINE,
-								buildtype: buildtype,
-								test_mode: testModes[buildtype] ?: buildtype,
-								selector: buildParameter('BUILDSELECTOR'),
-								stage_name: STAGE_NAME,
-								hsm_serial: "",
-								hsm_vid: "",
-								hsm_pid: "",
-								hsm_pin: "")
-						}
-					} finally {
-						doCleanup()
+					if (runs.size() == 1) {
+						runTest(runs[0])
+					} else {
+						parallel(runs.collectEntries { run -> ["Test ${run.name}": { runTest(run) }] })
 					}
-					} // timeout
-				} // node
-				} // stage
+				}
 			}
 		}
 	}
