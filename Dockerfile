@@ -48,6 +48,9 @@ RUN apt-get update && apt-get install -yyq --no-install-recommends \
 	protobuf-compiler \
 	protobuf-c-compiler \
 	libcap-dev \
+    libefivar-dev \
+    libefiboot-dev \
+    ctapi-dev \
 # CI
 	libssl-dev \
 	libselinux-dev \
